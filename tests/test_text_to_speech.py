@@ -25,8 +25,12 @@ class _FakeEngine:
         self.said: list[str] = []
         self.run_calls: int = 0
         self.ended_loops: int = 0
+        self.stop_calls: int = 0
         self._gate = gate
         self._spoken = threading.Semaphore(0)
+
+    def stop(self) -> None:
+        self.stop_calls += 1
 
     def say(self, text: str) -> None:
         self.said.append(text)
@@ -283,7 +287,9 @@ def test_utterance_error_is_swallowed_and_engine_survives(
     tts.shutdown(timeout=2.0)
 
     assert engine.said == ["first"]
-    assert engine.ended_loops == 1
+    # The spent engine is discarded rather than loop-reset: each utterance gets a
+    # brand-new engine, so there is no stuck run loop left to recover.
+    assert engine.stop_calls == 1
     # A single bad utterance must not permanently disable speech.
     assert tts.is_available is True
 
@@ -345,7 +351,7 @@ def test_speak_does_not_block_the_caller(
     assert engine.wait_for_utterances(2)
 
 
-def test_engine_is_initialized_lazily_and_only_once(
+def test_engine_is_initialized_lazily_and_once_per_utterance(
     monkeypatch: pytest.MonkeyPatch, speaker: Any
 ) -> None:
     engine = _FakeEngine()
@@ -359,7 +365,10 @@ def test_engine_is_initialized_lazily_and_only_once(
     tts.speak("two")
 
     assert engine.wait_for_utterances(2)
-    assert backend.init_calls == 1
+    # Still lazy (nothing before the first speak), but deliberately NOT "only
+    # once": reusing one engine makes every utterance after the first inaudible,
+    # so one engine is built per utterance.
+    assert backend.init_calls == 2
 
 
 def test_worker_thread_is_a_daemon(monkeypatch: pytest.MonkeyPatch, speaker: Any) -> None:
@@ -378,3 +387,73 @@ def test_shutdown_is_idempotent_and_safe_when_never_used(speaker: Any) -> None:
 
     assert tts.shutdown(timeout=0.1) is None
     assert tts.shutdown(timeout=0.1) is None
+
+
+# --- Regression: engine reuse silently kills audio -------------------------
+
+
+def test_each_utterance_builds_a_fresh_engine(
+    monkeypatch: pytest.MonkeyPatch, speaker: Any
+) -> None:
+    """Regression: a reused pyttsx3 engine only speaks once.
+
+    Once ``runAndWait()`` has drained an engine's SAPI5 run loop, later ``say()``
+    calls on that same engine return instantly and produce no sound (measured:
+    2.24s for the first utterance, 0.09s for the second). Since ``pyttsx3.init()``
+    returns a cached engine while one is still referenced, speech must build a new
+    engine per utterance. Asserting one ``init()`` per utterance locks that in.
+    """
+    engine = _FakeEngine()
+    backend = _FakeBackend(engine=engine)
+    monkeypatch.setattr(tts_module, "pyttsx3", backend)
+
+    tts = speaker(enabled=True)
+    tts.speak_result("100")
+    tts.speak_result("200")
+    tts.speak_result("300")
+
+    assert engine.wait_for_utterances(3)
+    assert engine.said == [
+        "The answer is 100.",
+        "The answer is 200.",
+        "The answer is 300.",
+    ]
+    # The crux: a new engine per utterance, not one engine reused three times.
+    assert backend.init_calls == 3
+    assert engine.run_calls == 3
+
+
+def test_spent_engines_are_released_after_each_utterance(
+    monkeypatch: pytest.MonkeyPatch, speaker: Any
+) -> None:
+    """Each engine is torn down so pyttsx3's weak cache can release it."""
+    engine = _FakeEngine()
+    monkeypatch.setattr(tts_module, "pyttsx3", _FakeBackend(engine=engine))
+
+    tts = speaker(enabled=True)
+    tts.speak("one")
+    tts.speak("two")
+
+    assert engine.wait_for_utterances(2)
+    assert engine.stop_calls == 2
+
+
+def test_speaking_never_blocks_the_caller(
+    monkeypatch: pytest.MonkeyPatch, speaker: Any
+) -> None:
+    """The UI thread must return immediately even while speech is in progress."""
+    gate = threading.Event()
+    engine = _FakeEngine(gate=gate)
+    monkeypatch.setattr(tts_module, "pyttsx3", _FakeBackend(engine=engine))
+
+    tts = speaker(enabled=True)
+    try:
+        started = time.monotonic()
+        tts.speak_result("208")
+        tts.speak_result("209")
+        elapsed = time.monotonic() - started
+
+        # Queueing is a Queue.put; it must not wait on the blocked run loop.
+        assert elapsed < 0.25
+    finally:
+        gate.set()
