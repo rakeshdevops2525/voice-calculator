@@ -233,8 +233,10 @@ def test_model_is_loaded_lazily_and_only_once(monkeypatch: pytest.MonkeyPatch) -
 
     assert fake.load_calls == []
 
-    engine.transcribe([0.0] * 16)
-    engine.transcribe([0.0] * 16)
+    # Non-silent audio: an all-zero buffer is now rejected as silence before the
+    # model is ever consulted.
+    engine.transcribe([0.3] * 16)
+    engine.transcribe([0.3] * 16)
 
     assert len(fake.load_calls) == 1
     assert fake.load_calls[0] == {"model_size": "tiny", "device": "cpu", "compute_type": "int8"}
@@ -248,7 +250,13 @@ def test_transcribe_iterates_the_segment_generator(monkeypatch: pytest.MonkeyPat
     text = FasterWhisperSTT(language="en").transcribe(audio)
 
     assert text == "What is 12 plus 30 times two"
-    assert fake.transcribe_calls == [{"audio": audio, "language": "en", "beam_size": 1}]
+    assert len(fake.transcribe_calls) == 1
+    call = fake.transcribe_calls[0]
+    assert call["language"] == "en"
+    assert call["beam_size"] == 1
+    # The audio is peak-normalized before recognition, so it is scaled rather than
+    # passed through byte-for-byte; sample count must be preserved.
+    assert len(call["audio"]) == len(audio)
 
 
 # --------------------------------------------------------------------------- #
@@ -515,3 +523,133 @@ def test_empty_recording_returns_empty_float32_array_with_real_numpy() -> None:
     assert audio.dtype == np.float32
     assert audio.ndim == 1
     assert audio.size == 0
+
+
+# --------------------------------------------------------------------------- #
+# Silent audio is reported distinctly from unintelligible speech               #
+# --------------------------------------------------------------------------- #
+def test_silent_audio_reports_a_microphone_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A muted mic must not be reported as "rephrase your calculation".
+
+    Regression: a real run captured 10s of audio at peak 0.0002 (a muted mic).
+    Whisper returned no segments and the app told the user it could not understand
+    them, pointing at the wrong fix entirely.
+    """
+    # ExplodingWhisper proves the silence guard runs before any model load.
+    monkeypatch.setattr(stt_module, "_faster_whisper", ExplodingWhisper)
+
+    with pytest.raises(SpeechRecognitionError) as excinfo:
+        FasterWhisperSTT().transcribe([0.0002] * 16000)
+
+    message = str(excinfo.value)
+    assert message == stt_module.SILENT_AUDIO_MESSAGE
+    assert message != UNRECOGNIZED_SPEECH_MESSAGE
+    assert "microphone" in message.lower()
+
+
+@pytest.mark.parametrize(
+    "peak,should_reach_model",
+    [
+        (0.0, False),
+        (0.0002, False),  # measured level of the user's muted microphone
+        (0.009, False),
+        (0.02, True),  # quiet but audible
+        (0.5, True),  # normal speech
+    ],
+)
+def test_silence_threshold_boundary(
+    monkeypatch: pytest.MonkeyPatch, peak: float, should_reach_model: bool
+) -> None:
+    fake = make_fake_whisper(segment_texts=("12 plus 60",))
+    monkeypatch.setattr(stt_module, "_faster_whisper", fake)
+    audio = [peak] * 1600
+
+    if should_reach_model:
+        assert FasterWhisperSTT().transcribe(audio) == "12 plus 60"
+        assert len(fake.load_calls) == 1
+    else:
+        with pytest.raises(SpeechRecognitionError) as excinfo:
+            FasterWhisperSTT().transcribe(audio)
+        assert str(excinfo.value) == stt_module.SILENT_AUDIO_MESSAGE
+        assert fake.load_calls == []  # never paid for a model load
+
+
+def test_audible_but_unintelligible_audio_still_says_could_not_understand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loud audio that yields no words keeps the original "try again" wording."""
+    monkeypatch.setattr(stt_module, "_faster_whisper", make_fake_whisper(segment_texts=("",)))
+
+    with pytest.raises(SpeechRecognitionError) as excinfo:
+        FasterWhisperSTT().transcribe([0.4] * 1600)
+
+    assert str(excinfo.value) == UNRECOGNIZED_SPEECH_MESSAGE
+
+
+def test_audio_stats_handles_numpy_and_plain_sequences() -> None:
+    duration, peak = stt_module._audio_stats([0.0, -0.7, 0.3])
+    assert peak == pytest.approx(0.7)
+    assert duration == pytest.approx(3 / 16000)
+
+    np = pytest.importorskip("numpy")
+    duration, peak = stt_module._audio_stats(np.array([0.0, -0.7, 0.3], dtype=np.float32))
+    assert peak == pytest.approx(0.7, abs=1e-6)
+    assert duration == pytest.approx(3 / 16000)
+
+
+# --------------------------------------------------------------------------- #
+# Quiet audio is amplified before recognition                                  #
+# --------------------------------------------------------------------------- #
+def test_quiet_audio_is_amplified_before_recognition(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: a real laptop mic peaked at 0.032, too faint for Whisper."""
+    np = pytest.importorskip("numpy")
+    fake = make_fake_whisper(segment_texts=("12 plus 60",))
+    monkeypatch.setattr(stt_module, "_faster_whisper", fake)
+    quiet = np.full(1600, 0.032, dtype=np.float32)
+
+    assert FasterWhisperSTT().transcribe(quiet) == "12 plus 60"
+
+    sent = fake.transcribe_calls[0]["audio"]
+    sent_peak = float(np.abs(sent).max())
+    # Scaled up close to the target rather than passed through at 0.032.
+    assert sent_peak == pytest.approx(stt_module.NORMALIZE_TARGET_PEAK, abs=0.02)
+    assert sent_peak > 0.5
+
+
+def test_healthy_audio_is_passed_through_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    np = pytest.importorskip("numpy")
+    fake = make_fake_whisper(segment_texts=("ok",))
+    monkeypatch.setattr(stt_module, "_faster_whisper", fake)
+    loud = np.full(1600, 0.96, dtype=np.float32)
+
+    FasterWhisperSTT().transcribe(loud)
+
+    sent = fake.transcribe_calls[0]["audio"]
+    assert float(np.abs(sent).max()) == pytest.approx(0.96, abs=1e-6)
+
+
+def test_normalization_gain_is_capped() -> None:
+    """A barely-audible recording must not be blown up into full-scale noise."""
+    audio, gain = stt_module._normalize([0.011] * 10, 0.011)
+
+    assert gain == pytest.approx(stt_module.MAX_NORMALIZE_GAIN)
+    peak = max(abs(sample) for sample in audio)
+    assert peak < 1.0  # 0.011 * 30 = 0.33, nowhere near clipping
+
+
+def test_normalization_is_a_no_op_for_silence_and_full_scale() -> None:
+    unchanged, gain = stt_module._normalize([0.0] * 4, 0.0)
+    assert gain == 1.0
+    assert unchanged == [0.0] * 4
+
+    unchanged, gain = stt_module._normalize([0.99] * 4, 0.99)
+    assert gain == 1.0
+
+
+def test_normalization_works_without_numpy() -> None:
+    """Plain sequences are supported so the guard survives a numpy-less install."""
+    audio, gain = stt_module._normalize([0.1, -0.05], 0.1)
+
+    assert gain == pytest.approx(9.5)
+    assert audio[0] == pytest.approx(0.95)
+    assert audio[1] == pytest.approx(-0.475)

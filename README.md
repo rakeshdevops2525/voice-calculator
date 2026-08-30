@@ -180,6 +180,29 @@ pytest tests/test_calculator.py
 
 ## Troubleshooting
 
+### "No sound was detected from the microphone."
+
+The recording succeeded but contained no audible signal, so there was nothing for
+speech recognition to work with. This is a microphone problem, not a phrasing problem.
+
+Run the built-in diagnostic, and speak while it records:
+
+```powershell
+python check_microphone.py
+```
+
+It lists every input device Python can see and reports the measured signal level. A
+healthy microphone peaks above `0.05` while you talk; ambient room noise alone sits
+around `0.002`-`0.02`. A peak near zero means no audio is arriving at all, so check:
+
+1. **Settings > Privacy & security > Microphone** - microphone access on, and desktop
+   apps allowed to use it.
+2. **Settings > System > Sound > Input** - correct device selected, not muted, input
+   volume up. Speak and confirm the level meter moves.
+3. If the diagnostic lists your microphone but it is not the default, set `mic_device`
+   to that index in `config/settings.py`.
+4. Close any other application that may be holding the microphone exclusively.
+
 ### Microphone not detected / "Microphone not available. Please check your microphone."
 
 - Check Windows microphone privacy settings: **Settings → Privacy & security → Microphone**.
@@ -264,6 +287,7 @@ pytest tests/test_calculator.py
 ```
 voice_calculator/
 ├── app.py                      # entry point: wires config, logger, and UI together
+├── check_microphone.py         # diagnostic: lists input devices, measures signal level
 ├── requirements.txt            # third-party dependencies, each with a rationale comment
 ├── README.md                   # this file
 ├── .gitignore

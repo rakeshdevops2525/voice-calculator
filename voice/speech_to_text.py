@@ -33,6 +33,29 @@ logger = get_logger(__name__)
 #: Shown whenever nothing usable came out of (or went into) recognition.
 UNRECOGNIZED_SPEECH_MESSAGE: Final[str] = "Sorry, I couldn't understand the calculation. Please try again."
 
+#: Shown when audio was captured but carries no detectable sound. Distinct from the
+#: message above because the remedy is completely different: the user needs to fix
+#: their microphone, not rephrase the calculation.
+SILENT_AUDIO_MESSAGE: Final[str] = (
+    "No sound was detected from the microphone. Check that the right input device "
+    "is selected and not muted, then try again."
+)
+
+#: Peak amplitude below which a recording is treated as silence. Speech normally
+#: peaks above 0.05 and ambient room noise lands around 0.002-0.02, so a peak under
+#: this threshold means effectively nothing reached the microphone.
+SILENCE_PEAK_THRESHOLD: Final[float] = 0.01
+
+#: Peak amplitude that quiet recordings are scaled up to before recognition.
+#: Whisper transcribes a normalized signal far more reliably than a faint one, and
+#: many laptop microphones deliver peaks around 0.03 even when working correctly.
+NORMALIZE_TARGET_PEAK: Final[float] = 0.95
+
+#: Ceiling on the normalization gain. Without a cap, a recording that is only just
+#: above the silence threshold would be amplified enormously, turning noise into a
+#: full-scale signal and inventing words that were never spoken.
+MAX_NORMALIZE_GAIN: Final[float] = 30.0
+
 #: Shown when the model itself cannot be loaded; tells the user exactly what to do.
 MODEL_LOAD_ERROR_MESSAGE: Final[str] = (
     "Speech recognition model could not be loaded. The first run needs an internet "
@@ -53,6 +76,64 @@ else:
 
 class SpeechRecognitionError(Exception):
     """Raised when audio cannot be transcribed into usable text."""
+
+
+def _audio_stats(audio: Any) -> tuple[float, float]:
+    """Return ``(duration_seconds, peak_amplitude)`` for a recording.
+
+    Works with ``numpy`` arrays and plain sequences so the check stays usable in
+    environments (and tests) without ``numpy`` installed.
+    """
+    try:
+        length = len(audio)
+    except TypeError:
+        return 0.0, 0.0
+
+    duration = length / 16000.0
+
+    try:  # numpy fast path
+        peak = float(abs(audio).max())
+    except (AttributeError, TypeError, ValueError):
+        try:
+            peak = max((abs(float(sample)) for sample in audio), default=0.0)
+        except (TypeError, ValueError):
+            peak = 0.0
+
+    return duration, peak
+
+
+def _normalize(audio: Any, peak: float) -> tuple[Any, float]:
+    """Scale a quiet recording up toward :data:`NORMALIZE_TARGET_PEAK`.
+
+    Many laptop microphones deliver peaks around 0.03 even when working properly,
+    and Whisper transcribes such a faint signal poorly. Scaling it up front costs
+    nothing and markedly improves recognition.
+
+    Gain is capped by :data:`MAX_NORMALIZE_GAIN` so a barely-above-silence recording
+    is not blown up into full-scale noise.
+
+    Args:
+        audio: The recording.
+        peak: Its already-measured peak amplitude.
+
+    Returns:
+        ``(audio, gain)``. ``gain`` is ``1.0`` when no scaling was applied, in which
+        case ``audio`` is returned unchanged.
+    """
+    if peak <= 0.0 or peak >= NORMALIZE_TARGET_PEAK:
+        return audio, 1.0
+
+    gain = min(NORMALIZE_TARGET_PEAK / peak, MAX_NORMALIZE_GAIN)
+    if gain <= 1.0:
+        return audio, 1.0
+
+    try:  # numpy fast path; preserves float32 dtype
+        return audio * gain, gain
+    except TypeError:
+        try:
+            return [float(sample) * gain for sample in audio], gain
+        except (TypeError, ValueError):
+            return audio, 1.0
 
 
 def _is_empty_audio(audio: Any) -> bool:
@@ -140,6 +221,28 @@ class FasterWhisperSTT(SpeechToText):
         if _is_empty_audio(audio):
             logger.warning("Transcription requested with empty audio input.")
             raise SpeechRecognitionError(UNRECOGNIZED_SPEECH_MESSAGE)
+
+        # Distinguish "the microphone delivered nothing" from "we heard something
+        # unintelligible". Both used to surface the same misleading message, which
+        # told the user to rephrase when the real fix was their audio input.
+        duration, peak = _audio_stats(audio)
+        logger.info("Transcribing %.1fs of audio (peak level %.4f).", duration, peak)
+        if peak < SILENCE_PEAK_THRESHOLD:
+            logger.warning(
+                "Audio is effectively silent (peak %.5f < %.2f threshold); "
+                "the microphone is likely muted or the wrong input device is selected.",
+                peak,
+                SILENCE_PEAK_THRESHOLD,
+            )
+            raise SpeechRecognitionError(SILENT_AUDIO_MESSAGE)
+
+        audio, gain = _normalize(audio, peak)
+        if gain > 1.0:
+            logger.info(
+                "Audio was quiet (peak %.4f); amplified %.1fx before recognition.",
+                peak,
+                gain,
+            )
 
         model = self._ensure_model()
 
