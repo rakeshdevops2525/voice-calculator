@@ -1,0 +1,32 @@
+# Virtual environments
+venv/
+env/
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Logs
+logs/
+
+# Speech model caches (faster-whisper / huggingface)
+.cache/
+models/
+*.whisper_cache/
+
+# Optional saved audio recordings (only created if save_audio is enabled)
+recordings/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store

@@ -1,0 +1,42 @@
+# ---------------------------------------------------------------------------
+# AI Voice Calculator - third-party dependencies
+#
+# Versions use ">=" minimum bounds rather than exact "==" pins so the project
+# can install against newer wheels on modern Python interpreters.
+#
+# NOTE ON PYTHON VERSION: on very new interpreters (e.g. Python 3.14) some of
+# these packages may not yet publish prebuilt wheels, which forces a source
+# build and can fail without a compiler toolchain. Python 3.11 or 3.12 is the
+# safest choice for this project.
+# ---------------------------------------------------------------------------
+
+# Local, offline speech-to-text (Whisper running through CTranslate2).
+# Chosen so transcription needs no paid cloud API: the model is downloaded once
+# on first run and every recognition afterwards happens entirely on-device.
+faster-whisper>=1.0.0
+
+# Microphone capture. Opens an input stream and hands back raw numpy float32
+# buffers, and it installs far more cleanly on Windows than PyAudio (no
+# separate PortAudio build step in the common case).
+sounddevice>=0.4.6
+
+# Audio buffer representation. The recorder produces numpy float32 arrays and
+# the speech-to-text engine consumes them, so numpy is the shared data format
+# between those two components.
+numpy>=1.24.0
+
+# Offline text-to-speech. Speaks the result aloud through the Windows SAPI5
+# voices already present on the system, so no network call is needed to talk.
+pyttsx3>=2.90
+
+# Test runner for the unit test suite in tests/ (parser + calculator engine).
+pytest>=7.4.0
+
+# ---------------------------------------------------------------------------
+# Standard library - NOT installed via pip, no entry needed above:
+#   tkinter    GUI toolkit (ships with the official Windows Python installer)
+#   ast        safe parsing of the mathematical expression
+#   decimal    exact decimal arithmetic for accurate results
+#   threading  background workers so the GUI never freezes
+#   logging    application log written to logs/app.log
+# ---------------------------------------------------------------------------
