@@ -25,7 +25,7 @@ from calculator.expression_parser import ExpressionParser
 from calculator.pipeline import CalculationPipeline, PipelineResult
 from config.settings import SETTINGS
 from utils.logger import get_logger
-from voice.microphone import Microphone, MicrophoneError
+from voice.microphone import MIC_UNAVAILABLE_MESSAGE, Microphone, MicrophoneError
 from voice.speech_to_text import FasterWhisperSTT, SpeechRecognitionError, SpeechToText
 from voice.text_to_speech import TextToSpeech
 
@@ -244,7 +244,7 @@ class CalculatorWindow:
             return
         except Exception as exc:  # noqa: BLE001 - never let startup issues crash the UI.
             logger.exception("Unexpected error starting the microphone: %s", exc)
-            self._show_error("Microphone not available. Please check your microphone.")
+            self._show_error(MIC_UNAVAILABLE_MESSAGE)
             return
 
         self._is_listening = True

@@ -64,6 +64,31 @@ def test_malicious_expressions_rejected(engine: CalculationEngine, malicious_exp
         engine.calculate(malicious_expression)
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "1e400",  # overflows to Decimal("Infinity")
+        "1e400 + 1",
+        "1e400 - 1e400",  # inf - inf is undefined
+        "1e400 * 0",  # inf * 0 is undefined
+    ],
+)
+def test_non_finite_results_are_rejected_not_reported_as_division(
+    engine: CalculationEngine, expression: str
+) -> None:
+    """Overflow must not surface as "Cannot divide by zero." or print "Infinity".
+
+    Regression: `decimal.InvalidOperation` was caught alongside
+    `decimal.DivisionByZero`, so `1e400 - 1e400` claimed a division error for an
+    expression containing no division, and a bare `1e400` displayed the word
+    "Infinity" as a result.
+    """
+    with pytest.raises(InvalidExpressionError) as excinfo:
+        engine.calculate(expression)
+
+    assert str(excinfo.value) == "Invalid mathematical expression."
+
+
 def test_empty_expression_rejected(engine: CalculationEngine) -> None:
     with pytest.raises(InvalidExpressionError):
         engine.calculate("")

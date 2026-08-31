@@ -9,14 +9,21 @@ suitable for ``calculator.calculator_engine.CalculationEngine``.
 user types directly (already using digits and symbols), simply collapsing
 whitespace.
 
-The pipeline (see design.md for the full rationale):
+The pipeline (see docs/lld.md for the full rationale), in order:
     1. Lowercase and collapse whitespace.
-    2. Fold spoken number words ("one hundred twenty five") into digit strings.
-    3. Replace spoken bracket phrases with ``(`` / ``)``.
-    4. Handle percentage phrases ("X percent of Y", trailing "N percent").
-    5. Handle special word-order forms ("subtract A from B", "add A and B").
-    6. Replace remaining operator phrases with symbols, longest phrases first.
-    7. Collapse whitespace for a clean final expression string.
+    2. Strip conversational filler ("what is", "calculate") and sentence
+       punctuation, keeping decimal points intact.
+    3. Fold spoken number words ("one hundred twenty five") into digit strings.
+    4. Replace spoken bracket phrases with ``(`` / ``)``.
+    5. Handle percentage phrases ("X percent of Y", trailing "N percent").
+    6. Handle special word-order forms ("subtract A from B", "add A and B").
+    7. Replace remaining operator phrases with symbols, longest phrases first.
+    8. Rejoin numbers that speech-to-text dictated digit by digit ("1 1 3").
+    9. Collapse whitespace and tighten parentheses spacing.
+
+Steps 2 and 8 exist because of real speech-to-text behavior rather than
+theoretical need: Whisper terminates sentences with a period and sometimes spells
+numbers out digit by digit.
 """
 
 from __future__ import annotations

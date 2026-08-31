@@ -107,7 +107,8 @@ class Microphone:
         self._frames: list[Any] = []
         self._recording: bool = False
         # Guards ``_frames``: the callback runs on a PortAudio thread, while
-        # start()/stop() are driven from the app's worker thread.
+        # start() is called from the GUI thread and stop() from the app's worker
+        # thread.
         self._lock = threading.Lock()
 
     @property

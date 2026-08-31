@@ -67,9 +67,22 @@ class CalculationEngine:
 
         try:
             result = self._eval_node(tree.body)
-        except (DivisionByZero, InvalidOperation) as exc:
+        except DivisionByZero as exc:
             logger.warning("Division/modulo by zero in expression %r", expression)
             raise DivisionByZeroError("Cannot divide by zero.") from exc
+        except InvalidOperation as exc:
+            # Not a division problem. Reached by expressions that overflow to
+            # infinity and then produce an undefined value, e.g. "1e400 - 1e400"
+            # (inf - inf) or "1e400 * 0" (inf * 0). Reporting these as a division
+            # error would point the user at the wrong thing entirely.
+            logger.warning("Undefined arithmetic result in expression %r: %s", expression, exc)
+            raise InvalidExpressionError("Invalid mathematical expression.") from exc
+
+        if not result.is_finite():
+            # An overflowed literal such as "1e400" evaluates to Decimal("Infinity"),
+            # which is not a number a calculator should display.
+            logger.warning("Expression %r produced a non-finite result", expression)
+            raise InvalidExpressionError("Invalid mathematical expression.")
 
         return result
 

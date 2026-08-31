@@ -91,9 +91,10 @@ class CalculationPipeline:
         """Transcribe ``audio`` then calculate the spoken expression.
 
         Raises:
-            SpeechRecognitionError: If no engine is configured or transcription
-                fails/produces nothing usable.
-            InvalidExpressionError: If the recognized text cannot be converted.
+            ConversionError: If no speech engine is configured, or if the
+                recognized text cannot be converted into a valid expression.
+            SpeechRecognitionError: If transcription fails or produces nothing
+                usable (including silent audio).
             DivisionByZeroError: If the expression divides by zero.
         """
         if self._stt is None:
